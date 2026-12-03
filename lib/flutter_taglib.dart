@@ -8,7 +8,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter/services.dart' show MethodChannel;
 
 import 'package:ffi/ffi.dart';
@@ -126,11 +126,52 @@ class BatchTagMetadata {
   final String lyrics;
 }
 
+/// Resolves a readable file path or URI (e.g. a `content://` SAF document URI
+/// on Android or a normalized file path on Apple platforms).
+typedef TagLibUriResolver = Future<String> Function(String path);
+
+/// Batch-resolves readable file paths or URIs for multiple input paths.
+typedef TagLibBatchUriResolver =
+    Future<Map<String, String>> Function(List<String> paths);
+
+/// Opens an Android native file descriptor for [uriOrPath] with [mode] (`'r'` / `'rw'`).
+typedef TagLibFileDescriptorOpener =
+    Future<int?> Function(String uriOrPath, {String mode});
+
 class TagLibFile {
   static const MethodChannel _channel = MethodChannel('flutter_taglib');
 
   /// Tracks the most recent failure message during opening, writing permission, or saving.
   static String? lastError;
+
+  /// Optional external hook for resolving readable file paths or URIs before
+  /// opening in [openAsync] (for example, via `scoped_file_access`).
+  static TagLibUriResolver? uriResolver;
+
+  /// Optional external hook for batch-resolving readable URIs on Android
+  /// before scanning in [readBatchAsync] (for example, via `scoped_file_access`).
+  static TagLibBatchUriResolver? batchUriResolver;
+
+  /// Optional external hook for opening Android native file descriptors
+  /// (for example, `ScopedFileAccess.openFileDescriptor`).
+  static TagLibFileDescriptorOpener? fileDescriptorOpener;
+
+  @visibleForTesting
+  static bool? isAndroidOverride;
+
+  static bool get _isAndroid => isAndroidOverride ?? Platform.isAndroid;
+
+  /// Configures external file-access hooks used by [openAsync], [readBatchAsync],
+  /// and internal Android file descriptor fallbacks, or clears them when omitted.
+  static void configureFileAccess({
+    TagLibUriResolver? uriResolver,
+    TagLibBatchUriResolver? batchUriResolver,
+    TagLibFileDescriptorOpener? fileDescriptorOpener,
+  }) {
+    TagLibFile.uriResolver = uriResolver;
+    TagLibFile.batchUriResolver = batchUriResolver;
+    TagLibFile.fileDescriptorOpener = fileDescriptorOpener;
+  }
 
   static bool? _isSupportedCached;
   static Object? _lastSupportProbeError;
@@ -335,6 +376,7 @@ class TagLibFile {
 
   /// Recursively lists supported audio files in a SAF directory or SAF tree URI on Android.
   /// Returns a list of document `content://` URIs.
+  @Deprecated('Use ScopedFileAccess.listFiles from package:scoped_file_access instead.')
   static Future<List<String>> listSafDirectory(String uri) async {
     if (!Platform.isAndroid) return [];
     if (!isSupported) return [];
@@ -354,6 +396,7 @@ class TagLibFile {
 
   /// Requests storage / media permissions on Android.
   /// Returns `true` if storage permission is granted.
+  @Deprecated('Storage permissions are outside flutter_taglib scope; use permission_handler or package:scoped_file_access instead.')
   static Future<bool> requestStoragePermission() async {
     if (!Platform.isAndroid) return true;
     if (!isSupported) return false;
@@ -369,6 +412,7 @@ class TagLibFile {
   }
 
   /// Checks if storage / media permission is granted on Android.
+  @Deprecated('Storage permissions are outside flutter_taglib scope; use permission_handler or package:scoped_file_access instead.')
   static Future<bool> checkStoragePermission() async {
     if (!Platform.isAndroid) return true;
     if (!isSupported) return false;
@@ -386,6 +430,7 @@ class TagLibFile {
   /// Opens the native Android SAF directory picker (`ACTION_OPEN_DOCUMENT_TREE`),
   /// requests persistable URI permissions, saves the POSIX-to-SAF tree mapping,
   /// and returns the selected POSIX directory path (or `null` if cancelled).
+  @Deprecated('Use ScopedFileAccess.pickDirectory from package:scoped_file_access instead.')
   static Future<String?> pickSafDirectory() async {
     if (!Platform.isAndroid) return null;
     if (!isSupported) return null;
@@ -403,6 +448,7 @@ class TagLibFile {
   }
 
   /// Manually saves a POSIX physical directory path to SAF tree URI mapping in SharedPreferences on Android.
+  @Deprecated('Directory SAF grants are managed by package:scoped_file_access.')
   static Future<bool> saveSafTreeMapping(
     String posixPath,
     String treeUri,
@@ -632,7 +678,7 @@ class TagLibFile {
       );
     }
     String targetPath = path;
-    if (writeAccess && Platform.isAndroid) {
+    if (writeAccess && _isAndroid) {
       final grantedUri = await requestWritePermission(path);
       if (grantedUri == null) {
         _logger.warning('Write permission denied for $path');
@@ -641,9 +687,11 @@ class TagLibFile {
         return null;
       }
       targetPath = grantedUri;
+    } else if (!writeAccess && uriResolver != null) {
+      targetPath = await uriResolver!(targetPath);
     }
 
-    final isContentUri = Platform.isAndroid && targetPath.startsWith('content://');
+    final isContentUri = _isAndroid && targetPath.startsWith('content://');
 
     if (isContentUri) {
       lastOpenContentUriCount++;
@@ -677,7 +725,7 @@ class TagLibFile {
     }
 
     // Fallback for Android POSIX paths if direct FFI open failed (e.g. Scoped Storage restriction)
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       lastOpenFdFallbackCount++;
       debugPrint(
         '[flutter_taglib openAsync] Native TagLibFile.open returned null for POSIX path: $targetPath. Falling back to _openAndroidFileDescriptor...',
@@ -721,7 +769,7 @@ class TagLibFile {
     if (Platform.isWindows || Platform.isLinux) {
       await prepareDesktopLibrary();
     }
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       await _initAndroidNativeContext();
     }
     if (!isSupported) {
@@ -731,25 +779,8 @@ class TagLibFile {
     }
 
     Map<String, String>? safUriMap;
-    if (Platform.isAndroid && filePaths.isNotEmpty) {
-      bool isPosixReadable = true;
-      final samplePath = filePaths.firstWhere(
-        (p) => !p.startsWith('content://'),
-        orElse: () => '',
-      );
-      if (samplePath.isNotEmpty) {
-        try {
-          final f = File(samplePath);
-          final raf = f.openSync(mode: FileMode.read);
-          raf.closeSync();
-          isPosixReadable = true;
-        } catch (_) {
-          isPosixReadable = false;
-        }
-      }
-      if (!isPosixReadable) {
-        safUriMap = await _resolveAndroidSafTreeMappings(filePaths);
-      }
+    if (_isAndroid && filePaths.isNotEmpty) {
+      safUriMap = await resolveBatchReadableUris(filePaths);
     }
 
     final targetIsolates =
@@ -833,6 +864,36 @@ class TagLibFile {
     });
 
     return completer.future;
+  }
+
+  @visibleForTesting
+  static Future<Map<String, String>?> resolveBatchReadableUris(
+    List<String> filePaths,
+  ) async {
+    if (filePaths.isEmpty) return const <String, String>{};
+    if (batchUriResolver != null) {
+      return batchUriResolver!(filePaths);
+    }
+
+    var isPosixReadable = true;
+    final samplePath = filePaths.firstWhere(
+      (p) => !p.startsWith('content://'),
+      orElse: () => '',
+    );
+    if (samplePath.isNotEmpty) {
+      try {
+        final f = File(samplePath);
+        final raf = f.openSync(mode: FileMode.read);
+        raf.closeSync();
+        isPosixReadable = true;
+      } catch (_) {
+        isPosixReadable = false;
+      }
+    }
+    if (!isPosixReadable) {
+      return _resolveAndroidSafTreeMappings(filePaths);
+    }
+    return null;
   }
 
   static Future<Map<String, String>> _resolveAndroidSafTreeMappings(
@@ -1428,6 +1489,9 @@ class TagLibFile {
   ///
   /// The returned object tracks the working copy and can commit changes back
   /// to the original file with [PickedAudioFile.commit].
+  @Deprecated(
+    'Use ScopedFileAccess.pickFiles and ScopedFileAccess.commitTempFile from package:scoped_file_access instead.',
+  )
   static Future<PickedAudioFile?> pickAudioFileForEditing() async {
     if (!Platform.isIOS) {
       throw UnsupportedError(
@@ -1462,11 +1526,27 @@ class TagLibFile {
     return text.isEmpty ? null : text;
   }
 
+  @visibleForTesting
+  static Future<int?> openAndroidFileDescriptorForTest(
+    String uri, {
+    String mode = 'r',
+  }) => _openAndroidFileDescriptor(uri, mode: mode);
+
   static Future<int?> _openAndroidFileDescriptor(
     String uri, {
     String mode = 'r',
   }) async {
-    if (!Platform.isAndroid) return null;
+    if (!_isAndroid) return null;
+    if (fileDescriptorOpener != null) {
+      try {
+        final fd = await fileDescriptorOpener!(uri, mode: mode);
+        if (fd != null && fd >= 0) {
+          return fd;
+        }
+      } catch (e) {
+        _logger.warning('external fileDescriptorOpener failed: $e');
+      }
+    }
     try {
       return await _channel.invokeMethod<int>('openFileDescriptor', {
         'uri': uri,
@@ -1485,6 +1565,7 @@ class TagLibFile {
   ///
   /// The plugin already starts access for the selected directory before this
   /// method returns.
+  @Deprecated('Use ScopedFileAccess.pickDirectory from package:scoped_file_access instead.')
   static Future<AuthorizedDirectory?> pickAuthorizedDirectory() async {
     if (!Platform.isIOS) {
       throw UnsupportedError(
@@ -1503,6 +1584,7 @@ class TagLibFile {
 
   /// (iOS only) Restores a previously authorized directory bookmark for [path]
   /// or one of its ancestor directories.
+  @Deprecated('Use ScopedFileAccess.restoreAllGrants or ScopedFileAccess.hold from package:scoped_file_access instead.')
   static Future<AuthorizedDirectory?> restoreAuthorizedDirectory(
     String path,
   ) async {
@@ -1634,6 +1716,9 @@ class TagLibFile {
 /// On iOS, the plugin gives you a writable working copy path together with the
 /// original file path. Call [commit] after saving metadata to copy the working
 /// copy back to the original file.
+@Deprecated(
+  'Use ScopedFileAccess.pickFiles and ScopedFileAccess.commitTempFile from package:scoped_file_access instead.',
+)
 class PickedAudioFile {
   /// The local file path of the temporary writable copy.
   final String path;
@@ -1666,6 +1751,9 @@ class PickedAudioFile {
 ///
 /// Dispose this object when the directory is no longer needed to stop
 /// security-scoped access.
+@Deprecated(
+  'Use ScopedAccessLease / ScopedFileAccess from package:scoped_file_access instead.',
+)
 class AuthorizedDirectory {
   /// The path of the authorized security-scoped directory.
   final String path;
