@@ -29,6 +29,18 @@ ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_with_style(
   return generated.taglib_bridge_open_with_style(filepath, readStyle);
 }
 
+ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_with_options(
+  ffi.Pointer<ffi.Char> filepath,
+  int readStyle,
+  int readOnly,
+) {
+  return generated.taglib_bridge_open_with_options(
+    filepath,
+    readStyle,
+    readOnly,
+  );
+}
+
 ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd(int fd) {
   return generated.taglib_bridge_open_fd(fd);
 }
@@ -38,6 +50,14 @@ ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd_with_style(
   int readStyle,
 ) {
   return generated.taglib_bridge_open_fd_with_style(fd, readStyle);
+}
+
+ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd_with_options(
+  int fd,
+  int readStyle,
+  int readOnly,
+) {
+  return generated.taglib_bridge_open_fd_with_options(fd, readStyle, readOnly);
 }
 
 ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_http(

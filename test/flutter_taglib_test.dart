@@ -695,4 +695,82 @@ void main() {
       }
     });
   });
+
+  group('Concurrent Read-Only Open', () {
+    test('simultaneous TagLibFile.open(readOnly: true) handles succeed on M4A and MP3', () {
+      for (final asset in const [
+        'test/assets/01 TempleOS Hymn Risen (Remix).m4a',
+        'test/assets/01 TempleOS Hymn Risen (Remix).mp3',
+      ]) {
+        final first = TagLibFile.open(asset, readOnly: true);
+        final second = TagLibFile.open(asset, readOnly: true);
+        expect(first, isNotNull, reason: 'first read-only handle failed for $asset');
+        expect(second, isNotNull, reason: 'second concurrent read-only handle failed for $asset');
+        try {
+          expect(first!.title, isNotEmpty);
+          expect(second!.title, equals(first.title));
+          expect(second.hasCover, equals(first.hasCover));
+          expect(second.pictures.length, equals(first.pictures.length));
+        } finally {
+          first?.close();
+          second?.close();
+        }
+      }
+    });
+
+    test('concurrent TagLibFile.openAsync(writeAccess: false) calls succeed simultaneously', () async {
+      const asset = 'test/assets/01 TempleOS Hymn Risen (Remix).m4a';
+      final results = await Future.wait([
+        TagLibFile.openAsync(asset),
+        TagLibFile.openAsync(asset),
+        TagLibFile.openAsync(asset),
+      ]);
+      try {
+        for (final file in results) {
+          expect(file, isNotNull);
+          expect(file!.title, isNotEmpty);
+        }
+      } finally {
+        for (final file in results) {
+          file?.close();
+        }
+      }
+    });
+
+    test('save() returns false on readOnly: true and succeeds on writable handle', () {
+      final tempDir = Directory.systemTemp.createTempSync('taglib_ro_test_');
+      try {
+        final tempFile = File('${tempDir.path}/copy.m4a');
+        File('test/assets/01 TempleOS Hymn Risen (Remix).m4a').copySync(tempFile.path);
+
+        final roFile = TagLibFile.open(tempFile.path, readOnly: true);
+        expect(roFile, isNotNull);
+        try {
+          roFile!.title = 'Should Not Save';
+          expect(roFile.save(), isFalse);
+        } finally {
+          roFile?.close();
+        }
+
+        final rwFile = TagLibFile.open(tempFile.path, readOnly: false);
+        expect(rwFile, isNotNull);
+        try {
+          rwFile!.title = 'Saved Title';
+          expect(rwFile.save(), isTrue);
+        } finally {
+          rwFile?.close();
+        }
+
+        final verify = TagLibFile.open(tempFile.path, readOnly: true);
+        expect(verify, isNotNull);
+        try {
+          expect(verify!.title, equals('Saved Title'));
+        } finally {
+          verify?.close();
+        }
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+  });
 }

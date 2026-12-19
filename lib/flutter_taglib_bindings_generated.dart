@@ -24,6 +24,21 @@ external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_with_style(
   int read_style,
 );
 
+/// Open a file by file path with audio properties read style and explicit read-only mode.
+/// When read_only != 0, opens a read-only FileStream (allowing concurrent readers on Windows).
+@ffi.Native<
+  ffi.Pointer<TagLibBridgeFile> Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Int,
+    ffi.Int,
+  )
+>()
+external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_with_options(
+  ffi.Pointer<ffi.Char> filepath,
+  int read_style,
+  int read_only,
+);
+
 /// Open a file by File Descriptor (FD). Returns NULL if failed.
 @ffi.Native<ffi.Pointer<TagLibBridgeFile> Function(ffi.Int)>()
 external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd(int fd);
@@ -33,6 +48,14 @@ external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd(int fd);
 external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd_with_style(
   int fd,
   int read_style,
+);
+
+/// Open a file by File Descriptor (FD) with audio properties read style and explicit read-only mode.
+@ffi.Native<ffi.Pointer<TagLibBridgeFile> Function(ffi.Int, ffi.Int, ffi.Int)>()
+external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_fd_with_options(
+  int fd,
+  int read_style,
+  int read_only,
 );
 
 /// Open a remote file via HTTP/HTTPS URL with range-based stream.
@@ -55,7 +78,9 @@ external ffi.Pointer<TagLibBridgeFile> taglib_bridge_open_http(
 );
 
 /// Whether any HTTP range read failed or came back short while parsing.
-/// Returns 1 if so, 0 otherwise.
+/// Returns 1 if so, 0 when everything was read completely (or the file was opened from disk).
+/// TagLib silently drops a whole tag block it cannot read in full, so an empty tag +
+/// this flag means "retry", not "this file has no tags".
 @ffi.Native<ffi.Int Function(ffi.Pointer<TagLibBridgeFile>)>()
 external int taglib_bridge_had_read_error(ffi.Pointer<TagLibBridgeFile> file);
 

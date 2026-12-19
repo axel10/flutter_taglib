@@ -538,7 +538,7 @@ static void resolve_read_style(int read_style, bool& readAudioProperties, TagLib
     }
 }
 
-TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_style) {
+TagLibBridgeFile* taglib_bridge_open_with_options(const char* filepath, int read_style, int read_only) {
     if (!filepath) {
         LOGE("taglib_bridge_open: filepath is null");
         return nullptr;
@@ -546,21 +546,29 @@ TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_s
 
 #ifdef __ANDROID__
     if (std::strncmp(filepath, "content://", 10) == 0) {
-        LOGI("taglib_bridge_open: opening content URI: %s", filepath);
+        LOGI("taglib_bridge_open: opening content URI: %s (read_only=%d)", filepath, read_only);
+        if (read_only != 0) {
+            int fd = open_content_uri_fd(filepath, "r");
+            if (fd != -1) {
+                return taglib_bridge_open_fd_with_options(fd, read_style, 1);
+            }
+            LOGE("taglib_bridge_open: failed to open read-only content URI fd for: %s", filepath);
+            return nullptr;
+        }
         int fd = open_content_uri_fd(filepath, "rw");
         if (fd == -1) {
             LOGW("taglib_bridge_open: failed to open content URI in 'rw' mode, falling back to 'r' (read-only) mode");
             fd = open_content_uri_fd(filepath, "r");
         }
         if (fd != -1) {
-            return taglib_bridge_open_fd_with_style(fd, read_style);
+            return taglib_bridge_open_fd_with_options(fd, read_style, 0);
         }
         LOGE("taglib_bridge_open: failed to open content URI fd for: %s", filepath);
         return nullptr;
     }
 #endif
 
-    LOGI("taglib_bridge_open: opening file path: %s with style: %d", filepath, read_style);
+    LOGI("taglib_bridge_open: opening file path: %s with style: %d read_only: %d", filepath, read_style, read_only);
     try {
         bool readAudioProps = true;
         TagLib::AudioProperties::ReadStyle style = TagLib::AudioProperties::Average;
@@ -572,6 +580,27 @@ TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_s
 #else
         TagLib::FileName filename = filepath;
 #endif
+        if (read_only != 0) {
+            auto stream = new TagLib::FileStream(filename, true);
+            if (!stream->isOpen()) {
+                delete stream;
+                LOGE("taglib_bridge_open_with_options: failed to open read-only stream for: %s", filepath);
+                return nullptr;
+            }
+            auto fileRef = new TagLib::FileRef(stream, readAudioProps, style);
+            if (fileRef->isNull()) {
+                delete fileRef;
+                delete stream;
+                LOGE("taglib_bridge_open_with_options: fileRef is null (invalid file or format) for: %s", filepath);
+                return nullptr;
+            }
+            auto bridge = new TagLibBridgeFile();
+            bridge->stream = stream;
+            bridge->fileRef = fileRef;
+            LOGI("taglib_bridge_open_with_options: successfully opened read-only file: %s", filepath);
+            return bridge;
+        }
+
         auto fileRef = new TagLib::FileRef(filename, readAudioProps, style);
         if (fileRef->isNull()) {
             delete fileRef;
@@ -596,18 +625,27 @@ TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_s
     }
 }
 
-TagLibBridgeFile* taglib_bridge_open(const char* filepath) {
-    return taglib_bridge_open_with_style(filepath, 1);
+TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_style) {
+    return taglib_bridge_open_with_options(filepath, read_style, 0);
 }
 
-TagLibBridgeFile* taglib_bridge_open_fd_with_style(int fd, int read_style) {
-    LOGI("taglib_bridge_open_fd: opening fd: %d with style: %d", fd, read_style);
+TagLibBridgeFile* taglib_bridge_open(const char* filepath) {
+    return taglib_bridge_open_with_options(filepath, 1, 0);
+}
+
+TagLibBridgeFile* taglib_bridge_open_fd_with_options(int fd, int read_style, int read_only) {
+    LOGI("taglib_bridge_open_fd: opening fd: %d with style: %d read_only: %d", fd, read_style, read_only);
     try {
-        auto stream = new TagLib::FileStream(fd, false);
-        if (!stream->isOpen()) {
-            LOGW("taglib_bridge_open_fd: fd %d cannot be opened as read-write, trying read-only", fd);
-            delete stream;
+        TagLib::FileStream* stream = nullptr;
+        if (read_only != 0) {
             stream = new TagLib::FileStream(fd, true);
+        } else {
+            stream = new TagLib::FileStream(fd, false);
+            if (!stream->isOpen()) {
+                LOGW("taglib_bridge_open_fd: fd %d cannot be opened as read-write, trying read-only", fd);
+                delete stream;
+                stream = new TagLib::FileStream(fd, true);
+            }
         }
         if (!stream->isOpen()) {
             LOGE("taglib_bridge_open_fd: fd %d failed to open stream", fd);
@@ -646,8 +684,12 @@ TagLibBridgeFile* taglib_bridge_open_fd_with_style(int fd, int read_style) {
     }
 }
 
+TagLibBridgeFile* taglib_bridge_open_fd_with_style(int fd, int read_style) {
+    return taglib_bridge_open_fd_with_options(fd, read_style, 0);
+}
+
 TagLibBridgeFile* taglib_bridge_open_fd(int fd) {
-    return taglib_bridge_open_fd_with_style(fd, 1);
+    return taglib_bridge_open_fd_with_options(fd, 1, 0);
 }
 
 } // extern "C"

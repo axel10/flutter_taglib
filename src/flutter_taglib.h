@@ -22,11 +22,18 @@ FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open(const char* filepath);
 // Open a file by file path with audio properties read style (0=Fast, 1=Average, 2=Accurate, 3=None).
 FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open_with_style(const char* filepath, int read_style);
 
+// Open a file by file path with audio properties read style and explicit read-only mode.
+// When read_only != 0, opens a read-only FileStream (allowing concurrent readers on Windows).
+FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open_with_options(const char* filepath, int read_style, int read_only);
+
 // Open a file by File Descriptor (FD). Returns NULL if failed.
 FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open_fd(int fd);
 
 // Open a file by File Descriptor (FD) with audio properties read style.
 FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open_fd_with_style(int fd, int read_style);
+
+// Open a file by File Descriptor (FD) with audio properties read style and explicit read-only mode.
+FFI_PLUGIN_EXPORT TagLibBridgeFile* taglib_bridge_open_fd_with_options(int fd, int read_style, int read_only);
 
 // Open a remote file via HTTP/HTTPS URL with range-based stream.
 // headers_json: optional JSON string containing key-value headers, e.g. "{\"Authorization\":\"Bearer xxx\"}" or NULL.

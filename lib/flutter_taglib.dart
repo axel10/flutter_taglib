@@ -612,12 +612,59 @@ class TagLibFile {
     return meta;
   }
 
+  static bool _openWithOptionsExportAvailable = true;
+  static bool _openFdWithOptionsExportAvailable = true;
+
+  static ffi.Pointer<bindings.TagLibBridgeFile> _openNativePath(
+    ffi.Pointer<ffi.Char> pathPtr,
+    int styleValue, {
+    required bool readOnly,
+  }) {
+    if (!readOnly || !_openWithOptionsExportAvailable) {
+      return bindings.taglib_bridge_open_with_style(pathPtr, styleValue);
+    }
+    try {
+      return bindings.taglib_bridge_open_with_options(pathPtr, styleValue, 1);
+    } on ArgumentError {
+      _openWithOptionsExportAvailable = false;
+      _logger.warning(
+        'taglib_bridge_open_with_options not exported by the loaded binary; '
+        'falling back to taglib_bridge_open_with_style.',
+      );
+      return bindings.taglib_bridge_open_with_style(pathPtr, styleValue);
+    }
+  }
+
+  static ffi.Pointer<bindings.TagLibBridgeFile> _openNativeFd(
+    int fd,
+    int styleValue, {
+    required bool readOnly,
+  }) {
+    if (!readOnly || !_openFdWithOptionsExportAvailable) {
+      return bindings.taglib_bridge_open_fd_with_style(fd, styleValue);
+    }
+    try {
+      return bindings.taglib_bridge_open_fd_with_options(fd, styleValue, 1);
+    } on ArgumentError {
+      _openFdWithOptionsExportAvailable = false;
+      _logger.warning(
+        'taglib_bridge_open_fd_with_options not exported by the loaded binary; '
+        'falling back to taglib_bridge_open_fd_with_style.',
+      );
+      return bindings.taglib_bridge_open_fd_with_style(fd, styleValue);
+    }
+  }
+
   /// Opens an audio file by path.
+  ///
+  /// When [readOnly] is `true`, opens a read-only file stream so concurrent
+  /// readers on Windows do not collide on exclusive write locks.
   ///
   /// Returns `null` if the file could not be opened or is invalid.
   static TagLibFile? open(
     String path, {
     TagLibAudioPropertiesStyle audioPropertiesStyle = TagLibAudioPropertiesStyle.average,
+    bool readOnly = false,
   }) {
     if (!isSupported) {
       throw UnsupportedError(
@@ -629,9 +676,10 @@ class TagLibFile {
     }
     final pathPtr = path.toNativeUtf8();
     try {
-      final handle = bindings.taglib_bridge_open_with_style(
+      final handle = _openNativePath(
         pathPtr.cast<ffi.Char>(),
         audioPropertiesStyle.value,
+        readOnly: readOnly,
       );
       if (handle == ffi.nullptr) {
         _logger.severe(
@@ -711,6 +759,7 @@ class TagLibFile {
         fd,
         path: targetPath,
         audioPropertiesStyle: audioPropertiesStyle,
+        readOnly: !writeAccess,
       );
     }
 
@@ -718,6 +767,7 @@ class TagLibFile {
     final directFile = TagLibFile.open(
       targetPath,
       audioPropertiesStyle: audioPropertiesStyle,
+      readOnly: !writeAccess,
     );
     if (directFile != null) {
       lastOpenFfiCount++;
@@ -739,6 +789,7 @@ class TagLibFile {
           fd,
           path: targetPath,
           audioPropertiesStyle: audioPropertiesStyle,
+          readOnly: !writeAccess,
         );
       }
     }
@@ -995,15 +1046,17 @@ class TagLibFile {
     int fd, {
     String path = '',
     TagLibAudioPropertiesStyle audioPropertiesStyle = TagLibAudioPropertiesStyle.average,
+    bool readOnly = false,
   }) {
     if (!isSupported) {
       throw UnsupportedError(
         'flutter_taglib is not supported or has been disabled on this platform.',
       );
     }
-    final handle = bindings.taglib_bridge_open_fd_with_style(
+    final handle = _openNativeFd(
       fd,
       audioPropertiesStyle.value,
+      readOnly: readOnly,
     );
     if (handle == ffi.nullptr) {
       _logger.severe(
@@ -1949,9 +2002,10 @@ Map<String, dynamic> _readSingleFileMetadataMap(
         timeoutMs,
       );
     } else {
-      handle = bindings.taglib_bridge_open_with_style(
+      handle = TagLibFile._openNativePath(
         pathPtr.cast<ffi.Char>(),
         styleValue,
+        readOnly: true,
       );
     }
     if (handle != ffi.nullptr) {
