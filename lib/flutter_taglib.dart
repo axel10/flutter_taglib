@@ -77,6 +77,8 @@ class BatchTagMetadata {
     this.comment = '',
     required this.year,
     required this.track,
+    this.discNumber = 0,
+    this.discTotal = 0,
     this.rating = 0,
     required this.duration,
     required this.bitrate,
@@ -101,6 +103,8 @@ class BatchTagMetadata {
   final String comment;
   final int year;
   final int track;
+  final int discNumber;
+  final int discTotal;
   final int rating;
   final Duration duration;
   final int bitrate;
@@ -1008,6 +1012,8 @@ class TagLibFile {
       comment: (item['comment'] as String?) ?? '',
       year: (item['year'] as int?) ?? 0,
       track: (item['track'] as int?) ?? 0,
+      discNumber: (item['discNumber'] as int?) ?? 0,
+      discTotal: (item['discTotal'] as int?) ?? 0,
       rating: (item['rating'] as int?) ?? 0,
       duration: Duration(milliseconds: (item['durationMs'] as int?) ?? 0),
       bitrate: (item['bitrate'] as int?) ?? 0,
@@ -2060,11 +2066,14 @@ Map<String, dynamic> _readSingleFileMetadataMap(
         }
       }
 
-      // 内嵌歌词与专辑艺术家：走通用属性表。ID3 的 USLT 在 TagLib 里映射为 LYRICS，
-      // 少数写法是 UNSYNCEDLYRICS；ALBUMARTIST 也可能有带空格/下划线的变体。
+      // 内嵌歌词、专辑艺术家与碟号：走通用属性表。ID3 的 USLT 在 TagLib 里映射为 LYRICS，
+      // 少数写法是 UNSYNCEDLYRICS；ALBUMARTIST 也可能有带空格/下划线的变体；
+      // 碟号支持 DISCNUMBER / TPOS（含 "1/2" 形式）以及 DISCTOTAL / TOTALDISCS。
       // 远程 HTTP Range 打开时这里只触发必要的分片读取，不会下载整首。
       var lyrics = '';
       var albumArtist = '';
+      var discNumber = 0;
+      var discTotal = 0;
       final propsHandle = bindings.taglib_bridge_properties_get(handle);
       if (propsHandle != ffi.nullptr) {
         try {
@@ -2080,9 +2089,18 @@ Map<String, dynamic> _readSingleFileMetadataMap(
             final isAlbumArtistKey = key == 'ALBUMARTIST' ||
                 key == 'ALBUM ARTIST' ||
                 key == 'ALBUM_ARTIST';
-            if (!isLyricsKey && !isAlbumArtistKey) continue;
+            final isDiscNumberKey = key == 'DISCNUMBER' || key == 'TPOS';
+            final isDiscTotalKey = key == 'DISCTOTAL' || key == 'TOTALDISCS';
+            if (!isLyricsKey &&
+                !isAlbumArtistKey &&
+                !isDiscNumberKey &&
+                !isDiscTotalKey) {
+              continue;
+            }
             if (isLyricsKey && lyrics.isNotEmpty) continue;
             if (isAlbumArtistKey && albumArtist.isNotEmpty) continue;
+            if (isDiscNumberKey && discNumber > 0) continue;
+            if (isDiscTotalKey && discTotal > 0) continue;
             final valueCount = bindings.taglib_bridge_properties_value_count(
               propsHandle,
               keyPtr,
@@ -2102,8 +2120,30 @@ Map<String, dynamic> _readSingleFileMetadataMap(
               if (trimmed.isNotEmpty) {
                 albumArtist = trimmed;
               }
+            } else if (isDiscNumberKey) {
+              final parts = value.trim().split('/');
+              final parsedNum = int.tryParse(parts[0].trim());
+              if (parsedNum != null && parsedNum > 0) {
+                discNumber = parsedNum;
+              }
+              if (parts.length > 1 && discTotal == 0) {
+                final parsedTotal = int.tryParse(parts[1].trim());
+                if (parsedTotal != null && parsedTotal > 0) {
+                  discTotal = parsedTotal;
+                }
+              }
+            } else if (isDiscTotalKey) {
+              final parsedTotal = int.tryParse(value.trim());
+              if (parsedTotal != null && parsedTotal > 0) {
+                discTotal = parsedTotal;
+              }
             }
-            if (lyrics.isNotEmpty && albumArtist.isNotEmpty) break;
+            if (lyrics.isNotEmpty &&
+                albumArtist.isNotEmpty &&
+                discNumber > 0 &&
+                discTotal > 0) {
+              break;
+            }
           }
         } finally {
           bindings.taglib_bridge_properties_free(propsHandle);
@@ -2126,6 +2166,8 @@ Map<String, dynamic> _readSingleFileMetadataMap(
         'comment': comment,
         'year': year,
         'track': track,
+        'discNumber': discNumber,
+        'discTotal': discTotal,
         'rating': rating,
         'durationMs': durationMs,
         'bitrate': bitrate,
