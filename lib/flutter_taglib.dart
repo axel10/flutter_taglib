@@ -71,6 +71,7 @@ class BatchTagMetadata {
     required this.path,
     required this.title,
     required this.artist,
+    this.albumArtist = '',
     required this.album,
     required this.genre,
     this.comment = '',
@@ -94,6 +95,7 @@ class BatchTagMetadata {
   final String path;
   final String title;
   final String artist;
+  final String albumArtist;
   final String album;
   final String genre;
   final String comment;
@@ -1000,6 +1002,7 @@ class TagLibFile {
       path: item['path'] as String,
       title: (item['title'] as String?) ?? '',
       artist: (item['artist'] as String?) ?? '',
+      albumArtist: (item['albumArtist'] as String?) ?? '',
       album: (item['album'] as String?) ?? '',
       genre: (item['genre'] as String?) ?? '',
       comment: (item['comment'] as String?) ?? '',
@@ -2057,10 +2060,11 @@ Map<String, dynamic> _readSingleFileMetadataMap(
         }
       }
 
-      // 内嵌歌词：走通用属性表。ID3 的 USLT 在 TagLib 里映射为 LYRICS，
-      // 少数写法是 UNSYNCEDLYRICS，两个都看。远程 HTTP Range 打开时这里只触发
-      // 必要的分片读取，不会下载整首。
+      // 内嵌歌词与专辑艺术家：走通用属性表。ID3 的 USLT 在 TagLib 里映射为 LYRICS，
+      // 少数写法是 UNSYNCEDLYRICS；ALBUMARTIST 也可能有带空格/下划线的变体。
+      // 远程 HTTP Range 打开时这里只触发必要的分片读取，不会下载整首。
       var lyrics = '';
+      var albumArtist = '';
       final propsHandle = bindings.taglib_bridge_properties_get(handle);
       if (propsHandle != ffi.nullptr) {
         try {
@@ -2072,7 +2076,13 @@ Map<String, dynamic> _readSingleFileMetadataMap(
             );
             if (keyPtr == ffi.nullptr) continue;
             final key = keyPtr.cast<Utf8>().toDartString().toUpperCase();
-            if (key != 'LYRICS' && key != 'UNSYNCEDLYRICS') continue;
+            final isLyricsKey = key == 'LYRICS' || key == 'UNSYNCEDLYRICS';
+            final isAlbumArtistKey = key == 'ALBUMARTIST' ||
+                key == 'ALBUM ARTIST' ||
+                key == 'ALBUM_ARTIST';
+            if (!isLyricsKey && !isAlbumArtistKey) continue;
+            if (isLyricsKey && lyrics.isNotEmpty) continue;
+            if (isAlbumArtistKey && albumArtist.isNotEmpty) continue;
             final valueCount = bindings.taglib_bridge_properties_value_count(
               propsHandle,
               keyPtr,
@@ -2084,8 +2094,16 @@ Map<String, dynamic> _readSingleFileMetadataMap(
               0,
             );
             if (valuePtr == ffi.nullptr) continue;
-            lyrics = valuePtr.cast<Utf8>().toDartString();
-            if (lyrics.isNotEmpty) break;
+            final value = valuePtr.cast<Utf8>().toDartString();
+            if (isLyricsKey && value.isNotEmpty) {
+              lyrics = value;
+            } else if (isAlbumArtistKey) {
+              final trimmed = value.trim();
+              if (trimmed.isNotEmpty) {
+                albumArtist = trimmed;
+              }
+            }
+            if (lyrics.isNotEmpty && albumArtist.isNotEmpty) break;
           }
         } finally {
           bindings.taglib_bridge_properties_free(propsHandle);
@@ -2102,6 +2120,7 @@ Map<String, dynamic> _readSingleFileMetadataMap(
         'path': filePath,
         'title': title,
         'artist': artist,
+        'albumArtist': albumArtist,
         'album': album,
         'genre': genre,
         'comment': comment,
